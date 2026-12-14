@@ -18,8 +18,9 @@ below one). It reads `.env`, `composer.json` and `package.json`, then:
 Services are started with `brew services run`, so they are not registered to
 start at login. On quit, stoke stops its processes and the services it
 started — unless another stoke session still uses them. Services that were
-already running are never stopped automatically. Other running Homebrew
-services are listed too, so you can stop them from here.
+already running are never stopped automatically. Every other Homebrew
+service is listed under "Other services", so you can start or stop it from
+here.
 
 ## Keys
 
