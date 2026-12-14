@@ -1,8 +1,8 @@
 # stoke
 
 A terminal UI that starts what a Laravel app needs while you develop, and
-stops it again when you quit — so MySQL and friends do not have to run as
-always-on services.
+lets you stop it when you are done — so MySQL and friends do not have to run
+as always-on services.
 
 Run `stoke` anywhere inside a Laravel project (a directory with `artisan`, or
 below one). It reads `.env`, `composer.json` and `package.json`, then:
@@ -16,11 +16,10 @@ below one). It reads `.env`, `composer.json` and `package.json`, then:
 - shows each item's log and memory use (resident size of its process tree).
 
 Services are started with `brew services run`, so they are not registered to
-start at login. On quit, stoke stops its processes and the services it
-started — unless another stoke session still uses them. Services that were
-already running are never stopped automatically. Every other Homebrew
-service is listed under "Other services", so you can start or stop it from
-here.
+start at login and stay off after a reboot. On quit, stoke stops its
+processes but leaves Homebrew services running; stop them from stoke when you
+no longer need them. Every other Homebrew service is listed under "Other
+services", so you can start or stop it from here.
 
 ## Keys
 

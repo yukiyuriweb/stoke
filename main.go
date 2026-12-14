@@ -65,8 +65,9 @@ func run(start string, autostart bool) error {
 	return runErr
 }
 
-// shutdown stops every process, then each service this session claimed
-// unless another stoke session still uses it.
+// shutdown stops every process. Homebrew services keep running: they were
+// started with `brew services run`, so they do not come back after a
+// reboot, and they can be stopped from stoke whenever they are not needed.
 func shutdown(m *model) {
 	close(m.stopTails)
 	var procs []*Proc
@@ -78,18 +79,8 @@ func shutdown(m *model) {
 	}
 	StopAll(procs)
 	for _, it := range m.services {
-		formula := it.svc.Formula
-		if !m.claims.Holds(formula) {
-			continue
-		}
-		m.claims.Remove(formula)
-		if len(m.claims.Others(formula)) > 0 {
-			fmt.Printf("leaving %s running for another stoke session\n", formula)
-			continue
-		}
-		fmt.Printf("stopping %s…\n", formula)
-		if out, err := StopBrewService(formula); err != nil {
-			fmt.Fprintf(os.Stderr, "%s%v\n", out, err)
+		if it.svc.Info.Running {
+			fmt.Printf("%s is still running\n", it.svc.Formula)
 		}
 	}
 }

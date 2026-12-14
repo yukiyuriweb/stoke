@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -81,7 +80,6 @@ type (
 type model struct {
 	project   *Project
 	cfg       Config
-	claims    Claims
 	autostart bool
 
 	services []*item
@@ -90,7 +88,6 @@ type model struct {
 
 	brewLoaded     bool
 	pendingProcs   bool
-	confirmStop    string
 	status         string
 	viewport       viewport.Model
 	width, height  int
@@ -102,7 +99,6 @@ func newModel(p *Project, cfg Config, specs []ProcSpec, autostart bool) *model {
 	m := &model{
 		project:        p,
 		cfg:            cfg,
-		claims:         DefaultClaims(),
 		autostart:      autostart,
 		stopTails:      make(chan struct{}),
 		lastRenderedIx: -1,
@@ -179,11 +175,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m *model) handleKey(msg tea.KeyMsg) tea.Cmd {
-	key := msg.String()
-	if key != " " {
-		m.confirmStop = ""
-	}
-	switch key {
+	switch msg.String() {
 	case "q", "ctrl+c":
 		return tea.Quit
 	case "up", "k":
@@ -250,21 +242,11 @@ func (m *model) toggle() tea.Cmd {
 	if !svc.Info.Running {
 		return m.startService(svc)
 	}
-	if others := m.claims.Others(svc.Formula); len(others) > 0 &&
-		m.confirmStop != svc.Formula {
-		m.confirmStop = svc.Formula
-		m.status = fmt.Sprintf(
-			"%s is used by another stoke (pid %d). Press space again to stop it.",
-			svc.Formula, others[0])
-		return nil
-	}
-	m.confirmStop = ""
 	return m.stopService(svc)
 }
 
 func (m *model) startService(svc *Service) tea.Cmd {
 	svc.Busy = "starting"
-	_ = m.claims.Add(svc.Formula)
 	formula := svc.Formula
 	return func() tea.Msg {
 		out, err := StartBrewService(formula)
@@ -274,7 +256,6 @@ func (m *model) startService(svc *Service) tea.Cmd {
 
 func (m *model) stopService(svc *Service) tea.Cmd {
 	svc.Busy = "stopping"
-	m.claims.Remove(svc.Formula)
 	formula := svc.Formula
 	return func() tea.Msg {
 		out, err := StopBrewService(formula)
@@ -399,11 +380,6 @@ func (m *model) addServices(infos []BrewService) {
 			continue
 		}
 		m.services = append(m.services, &item{svc: NewService(formula, true)})
-		// Join a service another stoke session started, so it is not
-		// stopped while this session still needs it.
-		if len(m.claims.Others(formula)) > 0 {
-			_ = m.claims.Add(formula)
-		}
 	}
 }
 
@@ -429,9 +405,6 @@ func (m *model) applySvcDone(msg svcDoneMsg) tea.Cmd {
 	}
 	if msg.err != nil {
 		m.status = msg.formula + ": " + msg.err.Error()
-		if msg.action == "start" {
-			m.claims.Remove(msg.formula)
-		}
 	}
 	it.svc.Info.Running = msg.action == "start" && msg.err == nil
 	m.startPendingProcs()

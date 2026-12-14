@@ -194,30 +194,6 @@ func TestProcessTableTreeRSS(t *testing.T) {
 	}
 }
 
-func TestClaimsIgnoreDeadSessions(t *testing.T) {
-	root := t.TempDir()
-	me := Claims{Root: root, PID: os.Getpid()}
-	if err := me.Add("mysql@8.4"); err != nil {
-		t.Fatal(err)
-	}
-	other := Claims{Root: root, PID: os.Getppid()}
-	_ = other.Add("mysql@8.4")
-	dead := Claims{Root: root, PID: 999999}
-	_ = dead.Add("mysql@8.4")
-
-	others := me.Others("mysql@8.4")
-	if !slices.Equal(others, []int{os.Getppid()}) {
-		t.Fatalf("got %v, want only the parent pid", others)
-	}
-	if fileExists(dead.path("mysql@8.4", 999999)) {
-		t.Fatal("dead session's claim should be removed")
-	}
-	me.Remove("mysql@8.4")
-	if me.Holds("mysql@8.4") {
-		t.Fatal("claim should be removed")
-	}
-}
-
 func TestProcStartStop(t *testing.T) {
 	p := NewProc(ProcSpec{Name: "sleep", Command: "echo hello; sleep 30"}, t.TempDir())
 	if err := p.Start(); err != nil {
