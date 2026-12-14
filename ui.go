@@ -361,9 +361,10 @@ func (m *model) applyBrew(msg brewMsg) tea.Cmd {
 			}
 		}
 	}
-	// Show services started elsewhere, so they can be stopped from here.
+	// List every other Homebrew service, running or not, so any of them can
+	// be started or stopped from here.
 	for _, info := range msg.services {
-		if info.Running && m.findService(info.Name) == nil {
+		if m.findService(info.Name) == nil {
 			it := &item{svc: NewService(info.Name, false)}
 			it.svc.Info = info
 			it.svc.TailLog(m.stopTails)
@@ -520,7 +521,12 @@ func (m *model) listView() string {
 	} else if len(m.services) == 0 {
 		b.WriteString(styleDim.Render("  none") + "\n")
 	}
+	shownOther := false
 	for _, it := range m.services {
+		if !it.svc.Needed && !shownOther {
+			b.WriteString("\n" + styleHeading.Render("OTHER SERVICES") + "\n")
+			shownOther = true
+		}
 		b.WriteString(m.rowView(it, index) + "\n")
 		index++
 	}

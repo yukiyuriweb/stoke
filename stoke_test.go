@@ -240,3 +240,25 @@ func TestProcStartStop(t *testing.T) {
 		t.Fatal("Stop should not need SIGKILL for sleep")
 	}
 }
+
+func TestStoppedServicesStayListed(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	p := &Project{Name: "app", Env: map[string]string{"DB_CONNECTION": "mysql"}}
+	m := newModel(p, Config{}, nil, false)
+	m.applyBrew(brewMsg{services: []BrewService{
+		{Name: "mysql@8.4"},
+		{Name: "httpd"},
+		{Name: "php", Running: true},
+	}})
+	var names []string
+	for _, it := range m.services {
+		names = append(names, it.svc.Formula)
+	}
+	want := []string{"mysql@8.4", "httpd", "php"}
+	if !slices.Equal(names, want) {
+		t.Fatalf("got %v, want %v", names, want)
+	}
+	if !m.services[0].svc.Needed || m.services[1].svc.Needed {
+		t.Fatal("only the project's services should be marked needed")
+	}
+}
