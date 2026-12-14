@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	tea "github.com/charmbracelet/bubbletea"
 	"os"
 	"path/filepath"
@@ -326,6 +327,73 @@ func TestEmptyLogClearsEveryServiceSharingTheFile(t *testing.T) {
 	for _, it := range m.services {
 		if strings.Contains(it.svc.Log.String(), "old error") {
 			t.Errorf("%s still shows the emptied log", it.svc.Formula)
+		}
+	}
+}
+
+func TestStopBrewServiceRejectsMissingLabel(t *testing.T) {
+	if _, err := StopBrewService(BrewService{Name: "mysql"}); err == nil {
+		t.Fatal("stopping without a launchd label should fail before running launchctl")
+	}
+}
+
+func TestBrewRefreshDoesNotStackTimers(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	m := newModel(&Project{Env: map[string]string{}}, Config{}, nil, false)
+	m.applyBrew(brewMsg{services: []BrewService{{Name: "php"}}})
+	if cmd := m.applyBrew(brewMsg{services: []BrewService{{Name: "php"}}}); cmd != nil {
+		t.Fatal("a brew refresh after start/stop must not schedule another timer")
+	}
+}
+
+func TestStartErrorStaysVisible(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	m := newModel(&Project{Env: map[string]string{}}, Config{}, nil, false)
+	m.applyBrew(brewMsg{services: []BrewService{{Name: "mysql@8.4"}}})
+	m.services[0].svc.Busy = "starting"
+	m.pendingProcs = true
+	m.applySvcDone(svcDoneMsg{formula: "mysql@8.4", start: true, err: errors.New("boom")})
+	if !strings.Contains(m.status, "boom") {
+		t.Fatalf("start error should stay in the footer, got %q", m.status)
+	}
+}
+
+func TestEmptyLogFilesSkipsMissingFile(t *testing.T) {
+	dir := t.TempDir()
+	existing := filepath.Join(dir, "err.log")
+	if err := os.WriteFile(existing, []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService("svc", false)
+	svc.Info = BrewService{LogPath: filepath.Join(dir, "missing.log"), ErrorLogPath: existing}
+	if err := svc.EmptyLogFiles(); err != nil {
+		t.Fatalf("a missing log file should be skipped: %v", err)
+	}
+	if info, _ := os.Stat(existing); info.Size() != 0 {
+		t.Fatal("the existing log file should be emptied")
+	}
+}
+
+func TestLegacyAndCurrentEnvKeysTogether(t *testing.T) {
+	env := map[string]string{
+		"CACHE_STORE": "memcached", "CACHE_DRIVER": "file", "MEMCACHED_HOST": "127.0.0.1",
+	}
+	if got := NeededServiceFamilies(env); !slices.Equal(got, []string{"memcached"}) {
+		t.Errorf("CACHE_STORE should win over CACHE_DRIVER, got %v", got)
+	}
+	env["MEMCACHED_HOST"] = "cache.example.com"
+	if got := NeededServiceFamilies(env); len(got) != 0 {
+		t.Errorf("remote memcached should need no local service, got %v", got)
+	}
+	p := &Project{
+		Env: map[string]string{
+			"BROADCAST_CONNECTION": "reverb", "BROADCAST_DRIVER": "log",
+		},
+		Packages: map[string]bool{"laravel/reverb": true},
+	}
+	for _, spec := range DefaultProcSpecs(p) {
+		if spec.Name == "reverb" && !spec.Autostart {
+			t.Error("BROADCAST_CONNECTION=reverb should autostart reverb")
 		}
 	}
 }

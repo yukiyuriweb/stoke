@@ -63,6 +63,9 @@ func startArgs(info BrewService, uid int) []string {
 // StopBrewService stops a service without changing whether it starts at
 // login.
 func StopBrewService(info BrewService) (string, error) {
+	if info.ServiceName == "" {
+		return "", fmt.Errorf("%s: Homebrew reported no launchd label", info.Name)
+	}
 	args := stopArgs(info, os.Getuid())
 	out, err := exec.Command(args[0], args[1:]...).CombinedOutput()
 	return strings.Join(args, " ") + "\n" + string(out), err

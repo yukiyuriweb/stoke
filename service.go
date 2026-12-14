@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"io"
 	"os"
 	"slices"
@@ -41,7 +42,8 @@ func (s *Service) LogPaths() []string {
 // opened, and a removed file would swallow that output.
 func (s *Service) EmptyLogFiles() error {
 	for _, path := range s.LogPaths() {
-		if err := os.Truncate(path, 0); err != nil {
+		err := os.Truncate(path, 0)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 	}
@@ -52,11 +54,14 @@ func (s *Service) EmptyLogFiles() error {
 // TailLog follows the service's error log, if Homebrew knows one, starting
 // from its last few kilobytes.
 func (s *Service) TailLog(stop <-chan struct{}) {
-	if s.tailing || s.Info.ErrorLogPath == "" {
+	path := s.Info.ErrorLogPath
+	if path == "" {
+		path = s.Info.LogPath
+	}
+	if s.tailing || path == "" {
 		return
 	}
 	s.tailing = true
-	path := s.Info.ErrorLogPath
 	go func() {
 		var offset int64 = -1
 		ticker := time.NewTicker(time.Second)

@@ -27,10 +27,11 @@ var (
 )
 
 const (
-	listWidth       = 32
-	logLinesToShow  = 2000
-	brewRefreshTime = 30 * time.Second
-	memRefreshTime  = 2 * time.Second
+	startingServicesNote = "starting services…"
+	listWidth            = 32
+	logLinesToShow       = 2000
+	brewRefreshTime      = 30 * time.Second
+	memRefreshTime       = 2 * time.Second
 )
 
 // item is one selectable row: a service or a process.
@@ -126,7 +127,13 @@ func (m *model) selected() *item {
 }
 
 func (m *model) Init() tea.Cmd {
-	return tea.Batch(loadBrew, readMem, tick())
+	return tea.Batch(loadBrew, readMem, tick(), brewTick())
+}
+
+// brewTick schedules the periodic brew refresh. Only Init and the tick
+// itself call it, so there is always exactly one timer.
+func brewTick() tea.Cmd {
+	return tea.Tick(brewRefreshTime, func(time.Time) tea.Msg { return brewTickMsg{} })
 }
 
 func tick() tea.Cmd {
@@ -159,7 +166,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case memTickMsg:
 		return m, readMem
 	case brewTickMsg:
-		return m, loadBrew
+		return m, tea.Batch(loadBrew, brewTick())
 	case memMsg:
 		m.applyMem(msg.table)
 		return m, tea.Tick(memRefreshTime, func(time.Time) tea.Msg { return memTickMsg{} })
@@ -327,7 +334,7 @@ func (m *model) startDefaults() tea.Cmd {
 	if len(cmds) == 0 {
 		m.startPendingProcs()
 	} else {
-		m.status = "starting services…"
+		m.status = startingServicesNote
 	}
 	return tea.Batch(cmds...)
 }
@@ -342,7 +349,10 @@ func (m *model) startPendingProcs() {
 		}
 	}
 	m.pendingProcs = false
-	m.status = ""
+	// Keep an error a service reported; only the progress note goes.
+	if m.status == startingServicesNote {
+		m.status = ""
+	}
 	for _, it := range m.procs {
 		if it.proc.Spec.Autostart {
 			_ = it.proc.Start()
@@ -376,10 +386,9 @@ func StopAll(procs []*Proc) {
 }
 
 func (m *model) applyBrew(msg brewMsg) tea.Cmd {
-	next := tea.Tick(brewRefreshTime, func(time.Time) tea.Msg { return brewTickMsg{} })
 	if msg.err != nil {
 		m.status = msg.err.Error()
-		return next
+		return nil
 	}
 	if !m.brewLoaded {
 		m.addServices(msg.services)
@@ -407,10 +416,10 @@ func (m *model) applyBrew(msg brewMsg) tea.Cmd {
 		m.brewLoaded = true
 		m.refreshLog(true)
 		if m.autostart {
-			return tea.Batch(next, m.startDefaults())
+			return m.startDefaults()
 		}
 	}
-	return next
+	return nil
 }
 
 // addServices adds the services the project needs, needed ones first.

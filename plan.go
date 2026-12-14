@@ -78,7 +78,7 @@ func DefaultProcSpecs(p *Project) []ProcSpec {
 		specs = append(specs, ProcSpec{"vite", p.PackageManager + " run dev", true})
 	}
 	if p.Packages["laravel/reverb"] {
-		broadcast := p.Env["BROADCAST_CONNECTION"] + p.Env["BROADCAST_DRIVER"]
+		broadcast := firstSet(p.Env, "BROADCAST_CONNECTION", "BROADCAST_DRIVER")
 		specs = append(specs, ProcSpec{
 			"reverb", "php artisan reverb:start", strings.EqualFold(broadcast, "reverb"),
 		})
@@ -137,7 +137,8 @@ func NeededServiceFamilies(env map[string]string) []string {
 			add("redis")
 		}
 	}
-	if strings.EqualFold(env["CACHE_STORE"]+env["CACHE_DRIVER"], "memcached") {
+	cache := firstSet(env, "CACHE_STORE", "CACHE_DRIVER")
+	if strings.EqualFold(cache, "memcached") && isLocalHost(env["MEMCACHED_HOST"]) {
 		add("memcached")
 	}
 	if strings.EqualFold(env["SCOUT_DRIVER"], "meilisearch") {
@@ -190,6 +191,17 @@ func versionKey(name string) string {
 		parts[i] = strings.Repeat("0", max(0, 6-len(part))) + part
 	}
 	return strings.Join(parts, ".")
+}
+
+// firstSet returns the value of the first key that is set, so a current key
+// (CACHE_STORE) wins over the one it replaced (CACHE_DRIVER).
+func firstSet(env map[string]string, keys ...string) string {
+	for _, key := range keys {
+		if env[key] != "" {
+			return env[key]
+		}
+	}
+	return ""
 }
 
 func isLocalHost(host string) bool {
