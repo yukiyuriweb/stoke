@@ -238,3 +238,12 @@ func TestStoppedServicesStayListed(t *testing.T) {
 		t.Fatal("only the project's services should be marked needed")
 	}
 }
+
+func TestStopVerbNeverChangesLoginRegistration(t *testing.T) {
+	if got := stopVerb(false); got != "stop" {
+		t.Errorf("unregistered service: got %q, want stop", got)
+	}
+	if got := stopVerb(true); got != "kill" {
+		t.Errorf("registered service: got %q, want kill", got)
+	}
+}

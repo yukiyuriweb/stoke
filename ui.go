@@ -71,8 +71,8 @@ type (
 		err      error
 	}
 	svcDoneMsg struct {
-		formula, action, output string
-		err                     error
+		formula, command, output string
+		err                      error
 	}
 	procDoneMsg struct{ name string }
 )
@@ -250,16 +250,16 @@ func (m *model) startService(svc *Service) tea.Cmd {
 	formula := svc.Formula
 	return func() tea.Msg {
 		out, err := StartBrewService(formula)
-		return svcDoneMsg{formula, "start", out, err}
+		return svcDoneMsg{formula, "brew services run", out, err}
 	}
 }
 
 func (m *model) stopService(svc *Service) tea.Cmd {
 	svc.Busy = "stopping"
-	formula := svc.Formula
+	formula, registered := svc.Formula, svc.Info.Registered
 	return func() tea.Msg {
-		out, err := StopBrewService(formula)
-		return svcDoneMsg{formula, "stop", out, err}
+		out, err := StopBrewService(formula, registered)
+		return svcDoneMsg{formula, "brew services " + stopVerb(registered), out, err}
 	}
 }
 
@@ -398,15 +398,16 @@ func (m *model) applySvcDone(msg svcDoneMsg) tea.Cmd {
 		return nil
 	}
 	it.svc.Busy = ""
-	verb := map[string]string{"start": "run", "stop": "stop"}[msg.action]
-	it.svc.Log.Println(styleDim.Render("$ brew services " + verb + " " + msg.formula))
+	it.svc.Log.Println(styleDim.Render("$ " + msg.command + " " + msg.formula))
 	if strings.TrimSpace(msg.output) != "" {
 		it.svc.Log.Println(strings.TrimSpace(msg.output))
 	}
 	if msg.err != nil {
 		m.status = msg.formula + ": " + msg.err.Error()
 	}
-	it.svc.Info.Running = msg.action == "start" && msg.err == nil
+	if msg.err == nil {
+		it.svc.Info.Running = msg.command == "brew services run"
+	}
 	m.startPendingProcs()
 	return loadBrew
 }

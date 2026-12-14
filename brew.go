@@ -36,8 +36,19 @@ func StartBrewService(formula string) (string, error) {
 	return string(out), err
 }
 
-// StopBrewService stops a service (and unregisters it from login).
-func StopBrewService(formula string) (string, error) {
-	out, err := exec.Command("brew", "services", "stop", formula).CombinedOutput()
+// StopBrewService stops a service without changing whether it starts at
+// login. A registered service is killed, which keeps its registration; one
+// Homebrew restarts automatically cannot be killed, and the error says so.
+// An unregistered service is stopped, which has no registration to remove.
+func StopBrewService(formula string, registered bool) (string, error) {
+	verb := stopVerb(registered)
+	out, err := exec.Command("brew", "services", verb, formula).CombinedOutput()
 	return string(out), err
+}
+
+func stopVerb(registered bool) string {
+	if registered {
+		return "kill"
+	}
+	return "stop"
 }

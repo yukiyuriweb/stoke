@@ -15,11 +15,17 @@ below one). It reads `.env`, `composer.json` and `package.json`, then:
   start only on request;
 - shows each item's log and memory use (resident size of its process tree).
 
-Services are started with `brew services run`, so they are not registered to
-start at login and stay off after a reboot. On quit, stoke stops its
-processes but leaves Homebrew services running; stop them from stoke when you
-no longer need them. Every other Homebrew service is listed under "Other
-services", so you can start or stop it from here.
+stoke never changes whether a Homebrew service starts at login. It starts
+services with `brew services run`, which does not register them, so they stay
+off after a reboot. To stop one, it uses `brew services stop` only when the
+service is not registered (there is nothing to unregister), and
+`brew services kill` when it is, which keeps the registration. Homebrew
+refuses to kill a registered service that it restarts automatically; stoke
+then shows the error and leaves it running.
+
+On quit, stoke stops its processes but leaves Homebrew services running; stop
+them from stoke when you no longer need them. Every other Homebrew service is
+listed under "Other services", so you can start or stop it from here.
 
 ## Keys
 
