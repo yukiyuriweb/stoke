@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -128,20 +129,21 @@ func NeededServiceFamilies(env map[string]string) []string {
 			add("postgresql")
 		}
 	}
-	redisKeys := []string{
-		"QUEUE_CONNECTION", "CACHE_STORE", "CACHE_DRIVER",
-		"SESSION_DRIVER", "BROADCAST_CONNECTION", "BROADCAST_DRIVER",
+	cache := firstSet(env, "CACHE_STORE", "CACHE_DRIVER")
+	drivers := []string{
+		env["QUEUE_CONNECTION"], env["SESSION_DRIVER"], cache,
+		firstSet(env, "BROADCAST_CONNECTION", "BROADCAST_DRIVER"),
 	}
-	for _, key := range redisKeys {
-		if strings.EqualFold(env[key], "redis") && isLocalHost(env["REDIS_HOST"]) {
+	for _, driver := range drivers {
+		if strings.EqualFold(driver, "redis") && isLocalHost(env["REDIS_HOST"]) {
 			add("redis")
 		}
 	}
-	cache := firstSet(env, "CACHE_STORE", "CACHE_DRIVER")
 	if strings.EqualFold(cache, "memcached") && isLocalHost(env["MEMCACHED_HOST"]) {
 		add("memcached")
 	}
-	if strings.EqualFold(env["SCOUT_DRIVER"], "meilisearch") {
+	if strings.EqualFold(env["SCOUT_DRIVER"], "meilisearch") &&
+		isLocalHost(urlHost(env["MEILISEARCH_HOST"])) {
 		add("meilisearch")
 	}
 	if env["MAIL_PORT"] == "1025" && isLocalHost(env["MAIL_HOST"]) {
@@ -202,6 +204,15 @@ func firstSet(env map[string]string, keys ...string) string {
 		}
 	}
 	return ""
+}
+
+// urlHost returns the host name of a URL such as http://127.0.0.1:7700, or
+// the value itself when it is not a URL.
+func urlHost(value string) string {
+	if u, err := url.Parse(value); err == nil && u.Hostname() != "" {
+		return u.Hostname()
+	}
+	return value
 }
 
 func isLocalHost(host string) bool {

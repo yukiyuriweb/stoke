@@ -2,7 +2,9 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 	"os"
 	"path/filepath"
 	"slices"
@@ -395,5 +397,97 @@ func TestLegacyAndCurrentEnvKeysTogether(t *testing.T) {
 		if spec.Name == "reverb" && !spec.Autostart {
 			t.Error("BROADCAST_CONNECTION=reverb should autostart reverb")
 		}
+	}
+}
+
+func TestRedisUsesCurrentKeysOverLegacyOnes(t *testing.T) {
+	env := map[string]string{
+		"CACHE_STORE": "file", "CACHE_DRIVER": "redis",
+		"BROADCAST_CONNECTION": "log", "BROADCAST_DRIVER": "redis",
+	}
+	if got := NeededServiceFamilies(env); len(got) != 0 {
+		t.Errorf("legacy keys behind current ones should not need redis, got %v", got)
+	}
+}
+
+func TestMeilisearchOnlyWhenLocal(t *testing.T) {
+	cases := map[string]bool{
+		"":                       true,
+		"http://127.0.0.1:7700":  true,
+		"http://localhost:7700":  true,
+		"https://ms.example.com": false,
+	}
+	for host, want := range cases {
+		env := map[string]string{"SCOUT_DRIVER": "meilisearch", "MEILISEARCH_HOST": host}
+		got := slices.Contains(NeededServiceFamilies(env), "meilisearch")
+		if got != want {
+			t.Errorf("MEILISEARCH_HOST=%q: got %v, want %v", host, got, want)
+		}
+	}
+}
+
+func TestProcDoneKeepsOtherMessages(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	logPath := filepath.Join(t.TempDir(), "php-fpm.log")
+	if err := os.WriteFile(logPath, []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m := newModel(&Project{Env: map[string]string{}}, Config{}, nil, false)
+	m.applyBrew(brewMsg{services: []BrewService{{Name: "php", ErrorLogPath: logPath}}})
+	pressD := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("D")}
+	m.handleKey(pressD)
+	prompt := m.status
+	m.Update(procDoneMsg{name: "queue", note: "stopping queue…"})
+	if m.status != prompt {
+		t.Fatalf("finishing a process must not hide the prompt, got %q", m.status)
+	}
+	m.status = ""
+	m.handleKey(pressD)
+	if info, _ := os.Stat(logPath); info.Size() == 0 {
+		t.Fatal("D must not empty the file when the prompt is no longer shown")
+	}
+}
+
+func TestMissingFormulaWarningSurvivesAutostart(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	env := map[string]string{"DB_CONNECTION": "mysql", "SCOUT_DRIVER": "meilisearch"}
+	m := newModel(&Project{Env: env}, Config{}, nil, true)
+	m.applyBrew(brewMsg{services: []BrewService{{Name: "mysql@8.4"}}})
+	if !strings.Contains(m.status, "meilisearch") {
+		t.Fatalf("the missing service warning should stay visible, got %q", m.status)
+	}
+}
+
+func TestStopErrorLogsNoEmptyCommand(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	m := newModel(&Project{Env: map[string]string{}}, Config{}, nil, false)
+	m.applyBrew(brewMsg{services: []BrewService{{Name: "php"}}})
+	m.applySvcDone(svcDoneMsg{formula: "php", err: errors.New("no label")})
+	if strings.Contains(ansi.Strip(m.services[0].svc.Log.String()), "$ \n") ||
+		strings.TrimSpace(ansi.Strip(m.services[0].svc.Log.String())) == "$" {
+		t.Fatalf("got an empty command line: %q", m.services[0].svc.Log.String())
+	}
+}
+
+func TestListFitsTheHeightAndShowsTheCursor(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	var specs []ProcSpec
+	for i := 0; i < 5; i++ {
+		specs = append(specs, ProcSpec{Name: fmt.Sprintf("proc%d", i), Command: "true"})
+	}
+	m := newModel(&Project{Env: map[string]string{}}, Config{}, specs, false)
+	var infos []BrewService
+	for i := 0; i < 20; i++ {
+		infos = append(infos, BrewService{Name: fmt.Sprintf("svc%02d", i)})
+	}
+	m.applyBrew(brewMsg{services: infos})
+	m.viewport.Height = 8
+	m.cursor = len(m.items()) - 1
+	lines := strings.Split(m.listView(), "\n")
+	if len(lines) > 8 {
+		t.Fatalf("list has %d lines, panel holds 8", len(lines))
+	}
+	if !strings.Contains(ansi.Strip(strings.Join(lines, "\n")), "proc4") {
+		t.Fatal("the selected row should be visible")
 	}
 }

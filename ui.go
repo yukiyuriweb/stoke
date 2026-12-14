@@ -77,7 +77,7 @@ type (
 		output  string
 		err     error
 	}
-	procDoneMsg struct{ name string }
+	procDoneMsg struct{ name, note string }
 )
 
 type model struct {
@@ -175,7 +175,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case svcDoneMsg:
 		return m, m.applySvcDone(msg)
 	case procDoneMsg:
-		m.status = ""
+		m.clearNote(msg.note)
 		dirty.Store(true)
 		return m, nil
 	case tea.KeyMsg:
@@ -206,16 +206,15 @@ func (m *model) handleKey(msg tea.KeyMsg) tea.Cmd {
 	case "r":
 		if it := m.selected(); it != nil && it.proc != nil {
 			proc := it.proc
-			m.status = "restarting " + proc.Spec.Name + "…"
+			note := m.showNote("restarting " + proc.Spec.Name + "…")
 			return func() tea.Msg {
 				_ = proc.Restart()
-				return procDoneMsg{proc.Spec.Name}
+				return procDoneMsg{proc.Spec.Name, note}
 			}
 		}
 	case "a":
 		return m.startDefaults()
 	case "x":
-		m.status = "stopping processes…"
 		return m.stopAllProcs()
 	case "c":
 		if it := m.selected(); it != nil {
@@ -243,10 +242,10 @@ func (m *model) toggle() tea.Cmd {
 	if it.proc != nil {
 		proc := it.proc
 		if proc.Running() {
-			m.status = "stopping " + proc.Spec.Name + "…"
+			note := m.showNote("stopping " + proc.Spec.Name + "…")
 			return func() tea.Msg {
 				proc.Stop()
-				return procDoneMsg{proc.Spec.Name}
+				return procDoneMsg{proc.Spec.Name, note}
 			}
 		}
 		_ = proc.Start()
@@ -272,9 +271,11 @@ func (m *model) emptyLogFiles() {
 	}
 	svc := it.svc
 	files := strings.Join(svc.LogPaths(), ", ")
-	if m.confirmEmpty != svc.Formula {
+	prompt := "Empty " + files + "? Press D again to confirm."
+	// Empty only while the prompt is still on screen.
+	if m.confirmEmpty != svc.Formula || m.status != prompt {
 		m.confirmEmpty = svc.Formula
-		m.status = "Empty " + files + "? Press D again to confirm."
+		m.status = prompt
 		return
 	}
 	m.confirmEmpty = ""
@@ -299,6 +300,23 @@ func sharesLogFile(a, b *Service) bool {
 		}
 	}
 	return false
+}
+
+// showNote shows a progress note unless another message, such as an error
+// or a prompt, is on screen, and returns the note for clearNote.
+func (m *model) showNote(note string) string {
+	if m.status == "" {
+		m.status = note
+	}
+	return note
+}
+
+// clearNote removes a progress note once its work is done, leaving any
+// other message in place.
+func (m *model) clearNote(note string) {
+	if m.status == note {
+		m.status = ""
+	}
 }
 
 func (m *model) startService(svc *Service) tea.Cmd {
@@ -334,7 +352,7 @@ func (m *model) startDefaults() tea.Cmd {
 	if len(cmds) == 0 {
 		m.startPendingProcs()
 	} else {
-		m.status = startingServicesNote
+		m.showNote(startingServicesNote)
 	}
 	return tea.Batch(cmds...)
 }
@@ -349,10 +367,7 @@ func (m *model) startPendingProcs() {
 		}
 	}
 	m.pendingProcs = false
-	// Keep an error a service reported; only the progress note goes.
-	if m.status == startingServicesNote {
-		m.status = ""
-	}
+	m.clearNote(startingServicesNote)
 	for _, it := range m.procs {
 		if it.proc.Spec.Autostart {
 			_ = it.proc.Start()
@@ -365,9 +380,10 @@ func (m *model) stopAllProcs() tea.Cmd {
 	for _, it := range m.procs {
 		procs = append(procs, it.proc)
 	}
+	note := m.showNote("stopping processes…")
 	return func() tea.Msg {
 		StopAll(procs)
-		return procDoneMsg{}
+		return procDoneMsg{"", note}
 	}
 }
 
@@ -458,7 +474,9 @@ func (m *model) applySvcDone(msg svcDoneMsg) tea.Cmd {
 	}
 	it.svc.Busy = ""
 	command, output, _ := strings.Cut(strings.TrimSpace(msg.output), "\n")
-	it.svc.Log.Println(styleDim.Render("$ " + command))
+	if command != "" {
+		it.svc.Log.Println(styleDim.Render("$ " + command))
+	}
 	if strings.TrimSpace(output) != "" {
 		it.svc.Log.Println(strings.TrimSpace(output))
 	}
@@ -547,29 +565,46 @@ func (m *model) headerView() string {
 }
 
 func (m *model) listView() string {
-	var b strings.Builder
+	var lines []string
+	cursorLine := 0
+	addRow := func(it *item, index int) {
+		if index == m.cursor {
+			cursorLine = len(lines)
+		}
+		lines = append(lines, m.rowView(it, index))
+	}
 	index := 0
-	b.WriteString(styleHeading.Render("SERVICES") + "\n")
+	lines = append(lines, styleHeading.Render("SERVICES"))
 	if !m.brewLoaded {
-		b.WriteString(styleDim.Render("  loading…") + "\n")
+		lines = append(lines, styleDim.Render("  loading…"))
 	} else if len(m.services) == 0 {
-		b.WriteString(styleDim.Render("  none") + "\n")
+		lines = append(lines, styleDim.Render("  none"))
 	}
 	shownOther := false
 	for _, it := range m.services {
 		if !it.svc.Needed && !shownOther {
-			b.WriteString("\n" + styleHeading.Render("OTHER SERVICES") + "\n")
+			lines = append(lines, "", styleHeading.Render("OTHER SERVICES"))
 			shownOther = true
 		}
-		b.WriteString(m.rowView(it, index) + "\n")
+		addRow(it, index)
 		index++
 	}
-	b.WriteString("\n" + styleHeading.Render("PROCESSES") + "\n")
+	lines = append(lines, "", styleHeading.Render("PROCESSES"))
 	for _, it := range m.procs {
-		b.WriteString(m.rowView(it, index) + "\n")
+		addRow(it, index)
 		index++
 	}
-	return strings.TrimRight(b.String(), "\n")
+	return strings.Join(visibleWindow(lines, cursorLine, m.viewport.Height), "\n")
+}
+
+// visibleWindow returns at most height lines that include cursor, scrolling
+// only as far as needed to keep it in view.
+func visibleWindow(lines []string, cursor, height int) []string {
+	if height <= 0 || len(lines) <= height {
+		return lines
+	}
+	start := max(0, cursor-height+1)
+	return lines[start : start+height]
 }
 
 func (m *model) rowView(it *item, index int) string {
