@@ -304,3 +304,28 @@ func TestEmptyLogNeedsConfirmation(t *testing.T) {
 		t.Fatal("another key in between should cancel the confirmation")
 	}
 }
+
+func TestEmptyLogClearsEveryServiceSharingTheFile(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	logPath := filepath.Join(t.TempDir(), "php-fpm.log")
+	if err := os.WriteFile(logPath, []byte("old error\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m := newModel(&Project{Env: map[string]string{}}, Config{}, nil, false)
+	m.applyBrew(brewMsg{services: []BrewService{
+		{Name: "php", ErrorLogPath: logPath},
+		{Name: "php@8.5", ErrorLogPath: logPath},
+	}})
+	for _, it := range m.services {
+		it.svc.Log.Println("old error")
+	}
+	pressD := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("D")}
+	m.cursor = 1 // php@8.5
+	m.handleKey(pressD)
+	m.handleKey(pressD)
+	for _, it := range m.services {
+		if strings.Contains(it.svc.Log.String(), "old error") {
+			t.Errorf("%s still shows the emptied log", it.svc.Formula)
+		}
+	}
+}

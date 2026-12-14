@@ -275,7 +275,23 @@ func (m *model) emptyLogFiles() {
 		m.status = err.Error()
 		return
 	}
+	// Other services can write to the same file (php and php@8.5 share
+	// php-fpm.log), so their copies of it go too.
+	for _, other := range m.services {
+		if sharesLogFile(other.svc, svc) {
+			other.svc.Log.Clear()
+		}
+	}
 	m.status = "emptied " + files
+}
+
+func sharesLogFile(a, b *Service) bool {
+	for _, path := range a.LogPaths() {
+		if slices.Contains(b.LogPaths(), path) {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *model) startService(svc *Service) tea.Cmd {
