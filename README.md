@@ -15,16 +15,18 @@ below one). It reads `.env`, `composer.json` and `package.json`, then:
   start only on request;
 - shows each item's log and memory use (resident size of its process tree).
 
-stoke never changes whether a Homebrew service starts at login. It starts
-services with `brew services run`, which does not register them, so they stay
-off after a reboot. A service that is already registered is started with
-`brew services start`, which keeps it registered, and one that is still
-loaded in launchd after `brew services kill` with `launchctl kickstart`,
-because launchd refuses to load it again. To stop one, it uses `brew services stop` only when the
-service is not registered (there is nothing to unregister), and
-`brew services kill` when it is, which keeps the registration. Homebrew
-refuses to kill a registered service that it restarts automatically; stoke
-then shows the error and leaves it running.
+stoke never changes whether a Homebrew service starts at login, which is
+recorded by its plist in `~/Library/LaunchAgents`.
+
+- To start a service, it uses `brew services run`, which does not register
+  it, so it stays off after a reboot. A registered service is started with
+  `brew services start`, which keeps it registered, and one still loaded in
+  launchd (stopped by `brew services kill` elsewhere) with
+  `launchctl kickstart`.
+- To stop a service, it uses `launchctl bootout`, which unloads the job but
+  leaves the plist alone. `brew services stop` would also delete the plist,
+  and `brew services kill` cannot stop services launchd keeps alive, such as
+  php and mysql.
 
 On quit, stoke stops its processes but leaves Homebrew services running; stop
 them from stoke when you no longer need them. Every other Homebrew service is

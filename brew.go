@@ -60,18 +60,18 @@ func startArgs(info BrewService, uid int) []string {
 }
 
 // StopBrewService stops a service without changing whether it starts at
-// login. A registered service is killed, which keeps its registration; one
-// Homebrew restarts automatically cannot be killed, and the error says so.
-// An unregistered service is stopped, which has no registration to remove.
-func StopBrewService(formula string, registered bool) (string, error) {
-	args := []string{"brew", "services", stopVerb(registered), formula}
+// login.
+func StopBrewService(info BrewService) (string, error) {
+	args := stopArgs(info, os.Getuid())
 	out, err := exec.Command(args[0], args[1:]...).CombinedOutput()
 	return strings.Join(args, " ") + "\n" + string(out), err
 }
 
-func stopVerb(registered bool) string {
-	if registered {
-		return "kill"
-	}
-	return "stop"
+// stopArgs unloads the job from launchd. Unlike `brew services stop`, this
+// keeps the plist in ~/Library/LaunchAgents, so a registered service still
+// starts at login; unlike `brew services kill`, it also stops services that
+// launchd keeps alive, such as php and mysql.
+func stopArgs(info BrewService, uid int) []string {
+	target := fmt.Sprintf("gui/%d/%s", uid, info.ServiceName)
+	return []string{"launchctl", "bootout", target}
 }

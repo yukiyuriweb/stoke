@@ -239,12 +239,16 @@ func TestStoppedServicesStayListed(t *testing.T) {
 	}
 }
 
-func TestStopVerbNeverChangesLoginRegistration(t *testing.T) {
-	if got := stopVerb(false); got != "stop" {
-		t.Errorf("unregistered service: got %q, want stop", got)
+func TestStopArgsUnloadWithoutUnregistering(t *testing.T) {
+	registered := BrewService{Name: "php", ServiceName: "sh.brew.php", Registered: true}
+	want := []string{"launchctl", "bootout", "gui/501/sh.brew.php"}
+	if got := stopArgs(registered, 501); !slices.Equal(got, want) {
+		t.Errorf("registered: got %v, want %v", got, want)
 	}
-	if got := stopVerb(true); got != "kill" {
-		t.Errorf("registered service: got %q, want kill", got)
+	ran := BrewService{Name: "mysql@8.4", ServiceName: "sh.brew.mysql@8.4"}
+	want = []string{"launchctl", "bootout", "gui/501/sh.brew.mysql@8.4"}
+	if got := stopArgs(ran, 501); !slices.Equal(got, want) {
+		t.Errorf("unregistered: got %v, want %v", got, want)
 	}
 }
 

@@ -259,9 +259,9 @@ func (m *model) startService(svc *Service) tea.Cmd {
 
 func (m *model) stopService(svc *Service) tea.Cmd {
 	svc.Busy = "stopping"
-	formula, registered := svc.Formula, svc.Info.Registered
+	formula, info := svc.Formula, svc.Info
 	return func() tea.Msg {
-		out, err := StopBrewService(formula, registered)
+		out, err := StopBrewService(info)
 		return svcDoneMsg{formula, false, out, err}
 	}
 }
