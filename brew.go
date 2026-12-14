@@ -17,6 +17,7 @@ type BrewService struct {
 	Registered   bool   `json:"registered"`
 	PID          int    `json:"pid"`
 	Status       string `json:"status"`
+	LogPath      string `json:"log_path"`
 	ErrorLogPath string `json:"error_log_path"`
 }
 

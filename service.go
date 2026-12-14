@@ -3,6 +3,7 @@ package main
 import (
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"time"
 )
@@ -22,6 +23,30 @@ type Service struct {
 // NewService returns a service row for formula.
 func NewService(formula string, needed bool) *Service {
 	return &Service{Formula: formula, Needed: needed, Log: NewLogBuffer(2000)}
+}
+
+// LogPaths returns the service's log files, without duplicates.
+func (s *Service) LogPaths() []string {
+	var paths []string
+	for _, path := range []string{s.Info.LogPath, s.Info.ErrorLogPath} {
+		if path != "" && !slices.Contains(paths, path) {
+			paths = append(paths, path)
+		}
+	}
+	return paths
+}
+
+// EmptyLogFiles truncates the service's log files. They are emptied rather
+// than removed, because the running service keeps writing to the file it
+// opened, and a removed file would swallow that output.
+func (s *Service) EmptyLogFiles() error {
+	for _, path := range s.LogPaths() {
+		if err := os.Truncate(path, 0); err != nil {
+			return err
+		}
+	}
+	s.Log.Clear()
+	return nil
 }
 
 // TailLog follows the service's error log, if Homebrew knows one, starting

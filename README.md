@@ -41,7 +41,8 @@ listed under "Other services", so you can start or stop it from here.
 | `r` | restart a process |
 | `a` | start everything the project needs |
 | `x` | stop all processes |
-| `c` | clear the log |
+| `c` | clear the log shown in stoke |
+| `D` `D` | empty a service's log files (press twice to confirm) |
 | `pgup` `pgdn` / `g` `G` | scroll the log |
 | `q` | quit and clean up |
 

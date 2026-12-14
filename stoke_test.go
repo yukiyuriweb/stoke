@@ -1,6 +1,7 @@
 package main
 
 import (
+	tea "github.com/charmbracelet/bubbletea"
 	"os"
 	"path/filepath"
 	"slices"
@@ -270,5 +271,36 @@ func TestStartArgsKeepLoginRegistration(t *testing.T) {
 		if got := startArgs(c.info, 501); !slices.Equal(got, c.want) {
 			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
 		}
+	}
+}
+
+func TestEmptyLogNeedsConfirmation(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	logPath := filepath.Join(t.TempDir(), "php-fpm.log")
+	if err := os.WriteFile(logPath, []byte("old error\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m := newModel(&Project{Env: map[string]string{}}, Config{}, nil, false)
+	m.applyBrew(brewMsg{services: []BrewService{{Name: "php", ErrorLogPath: logPath}}})
+	pressD := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("D")}
+
+	m.handleKey(pressD)
+	if info, _ := os.Stat(logPath); info.Size() == 0 {
+		t.Fatal("the first D should only ask for confirmation")
+	}
+	m.handleKey(pressD)
+	info, err := os.Stat(logPath)
+	if err != nil || info.Size() != 0 {
+		t.Fatalf("the second D should empty the file, not remove it: %v", err)
+	}
+
+	m.handleKey(pressD)
+	m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("j")})
+	if m.status != "" {
+		t.Fatalf("cancelling should clear the prompt, got %q", m.status)
+	}
+	m.handleKey(pressD)
+	if !strings.Contains(m.status, "again") {
+		t.Fatal("another key in between should cancel the confirmation")
 	}
 }

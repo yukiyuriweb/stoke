@@ -94,6 +94,7 @@ type model struct {
 	viewport       viewport.Model
 	width, height  int
 	stopTails      chan struct{}
+	confirmEmpty   string
 	lastRenderedIx int
 }
 
@@ -177,7 +178,12 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m *model) handleKey(msg tea.KeyMsg) tea.Cmd {
-	switch msg.String() {
+	key := msg.String()
+	if key != "D" && m.confirmEmpty != "" {
+		m.confirmEmpty = ""
+		m.status = ""
+	}
+	switch key {
 	case "q", "ctrl+c":
 		return tea.Quit
 	case "up", "k":
@@ -208,6 +214,8 @@ func (m *model) handleKey(msg tea.KeyMsg) tea.Cmd {
 		if it := m.selected(); it != nil {
 			it.log().Clear()
 		}
+	case "D":
+		m.emptyLogFiles()
 	case "pgup", "b":
 		m.viewport.HalfPageUp()
 	case "pgdown", "f":
@@ -245,6 +253,29 @@ func (m *model) toggle() tea.Cmd {
 		return m.startService(svc)
 	}
 	return m.stopService(svc)
+}
+
+// emptyLogFiles truncates the selected service's log files after the user
+// presses D a second time.
+func (m *model) emptyLogFiles() {
+	it := m.selected()
+	if it == nil || it.svc == nil || len(it.svc.LogPaths()) == 0 {
+		m.status = "no log file to empty"
+		return
+	}
+	svc := it.svc
+	files := strings.Join(svc.LogPaths(), ", ")
+	if m.confirmEmpty != svc.Formula {
+		m.confirmEmpty = svc.Formula
+		m.status = "Empty " + files + "? Press D again to confirm."
+		return
+	}
+	m.confirmEmpty = ""
+	if err := svc.EmptyLogFiles(); err != nil {
+		m.status = err.Error()
+		return
+	}
+	m.status = "emptied " + files
 }
 
 func (m *model) startService(svc *Service) tea.Cmd {
@@ -553,5 +584,5 @@ func (m *model) footerView() string {
 	}
 	return styleDim.Render(
 		"↑↓ select  space start/stop  r restart  a start all  x stop processes" +
-			"  c clear  pgup/pgdn scroll  q quit")
+			"  c clear  D empty log file  q quit")
 }
