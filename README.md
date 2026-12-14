@@ -17,7 +17,10 @@ below one). It reads `.env`, `composer.json` and `package.json`, then:
 
 stoke never changes whether a Homebrew service starts at login. It starts
 services with `brew services run`, which does not register them, so they stay
-off after a reboot. To stop one, it uses `brew services stop` only when the
+off after a reboot. A service that is already registered is started with
+`brew services start`, which keeps it registered, and one that is still
+loaded in launchd after `brew services kill` with `launchctl kickstart`,
+because launchd refuses to load it again. To stop one, it uses `brew services stop` only when the
 service is not registered (there is nothing to unregister), and
 `brew services kill` when it is, which keeps the registration. Homebrew
 refuses to kill a registered service that it restarts automatically; stoke

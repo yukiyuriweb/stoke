@@ -247,3 +247,24 @@ func TestStopVerbNeverChangesLoginRegistration(t *testing.T) {
 		t.Errorf("registered service: got %q, want kill", got)
 	}
 }
+
+func TestStartArgsKeepLoginRegistration(t *testing.T) {
+	cases := []struct {
+		name string
+		info BrewService
+		want []string
+	}{
+		{"not loaded, not registered", BrewService{Name: "mysql@8.4"},
+			[]string{"brew", "services", "run", "mysql@8.4"}},
+		{"loaded but stopped by kill", BrewService{
+			Name: "httpd", ServiceName: "homebrew.mxcl.httpd", Loaded: true, Registered: true,
+		}, []string{"launchctl", "kickstart", "gui/501/homebrew.mxcl.httpd"}},
+		{"registered, not loaded", BrewService{Name: "php", Registered: true},
+			[]string{"brew", "services", "start", "php"}},
+	}
+	for _, c := range cases {
+		if got := startArgs(c.info, 501); !slices.Equal(got, c.want) {
+			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+		}
+	}
+}

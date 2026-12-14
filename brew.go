@@ -3,13 +3,17 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
+	"strings"
 )
 
 // BrewService is one entry of `brew services info --all --json`.
 type BrewService struct {
 	Name         string `json:"name"`
 	Running      bool   `json:"running"`
+	ServiceName  string `json:"service_name"`
+	Loaded       bool   `json:"loaded"`
 	Registered   bool   `json:"registered"`
 	PID          int    `json:"pid"`
 	Status       string `json:"status"`
@@ -29,11 +33,30 @@ func ListBrewServices() ([]BrewService, error) {
 	return services, nil
 }
 
-// StartBrewService runs a service without registering it to start at login,
-// so it stays off after a reboot.
-func StartBrewService(formula string) (string, error) {
-	out, err := exec.Command("brew", "services", "run", formula).CombinedOutput()
-	return string(out), err
+// StartBrewService starts a service without changing whether it starts at
+// login.
+func StartBrewService(info BrewService) (string, error) {
+	args := startArgs(info, os.Getuid())
+	out, err := exec.Command(args[0], args[1:]...).CombinedOutput()
+	return strings.Join(args, " ") + "\n" + string(out), err
+}
+
+// startArgs picks the command that starts info and leaves its login
+// registration as it is:
+//   - a job still loaded in launchd (stopped by `brew services kill`) cannot
+//     be bootstrapped again, so launchd is asked to start it;
+//   - a registered job is started with `start`, which keeps it registered;
+//   - anything else is started with `run`, which does not register it.
+func startArgs(info BrewService, uid int) []string {
+	switch {
+	case info.Loaded && info.ServiceName != "":
+		target := fmt.Sprintf("gui/%d/%s", uid, info.ServiceName)
+		return []string{"launchctl", "kickstart", target}
+	case info.Registered:
+		return []string{"brew", "services", "start", info.Name}
+	default:
+		return []string{"brew", "services", "run", info.Name}
+	}
 }
 
 // StopBrewService stops a service without changing whether it starts at
@@ -41,9 +64,9 @@ func StartBrewService(formula string) (string, error) {
 // Homebrew restarts automatically cannot be killed, and the error says so.
 // An unregistered service is stopped, which has no registration to remove.
 func StopBrewService(formula string, registered bool) (string, error) {
-	verb := stopVerb(registered)
-	out, err := exec.Command("brew", "services", verb, formula).CombinedOutput()
-	return string(out), err
+	args := []string{"brew", "services", stopVerb(registered), formula}
+	out, err := exec.Command(args[0], args[1:]...).CombinedOutput()
+	return strings.Join(args, " ") + "\n" + string(out), err
 }
 
 func stopVerb(registered bool) string {
