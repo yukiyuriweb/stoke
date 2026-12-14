@@ -1,0 +1,242 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestParseEnvLine(t *testing.T) {
+	cases := []struct {
+		line, key, value string
+		ok               bool
+	}{
+		{"DB_CONNECTION=mysql", "DB_CONNECTION", "mysql", true},
+		{"export APP_NAME=\"My App\"", "APP_NAME", "My App", true},
+		{"MAIL_FROM='a # b'", "MAIL_FROM", "a # b", true},
+		{"QUEUE_CONNECTION=redis # comment", "QUEUE_CONNECTION", "redis", true},
+		{"# DB_HOST=x", "", "", false},
+		{"", "", "", false},
+		{"NOEQUALS", "", "", false},
+	}
+	for _, c := range cases {
+		key, value, ok := parseEnvLine(c.line)
+		if key != c.key || value != c.value || ok != c.ok {
+			t.Errorf("parseEnvLine(%q) = %q, %q, %v", c.line, key, value, ok)
+		}
+	}
+}
+
+func TestFindProjectRootWalksUp(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "artisan"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sub := filepath.Join(root, "app", "Models")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	got, err := FindProjectRoot(sub)
+	if err != nil || got != root {
+		t.Fatalf("got %q, %v; want %q", got, err, root)
+	}
+	if _, err := FindProjectRoot(t.TempDir()); err == nil {
+		t.Fatal("expected an error outside a Laravel project")
+	}
+}
+
+func TestNeededServiceFamilies(t *testing.T) {
+	env := map[string]string{
+		"DB_CONNECTION":    "mysql",
+		"DB_HOST":          "127.0.0.1",
+		"QUEUE_CONNECTION": "redis",
+		"CACHE_STORE":      "redis",
+		"MAIL_HOST":        "localhost",
+		"MAIL_PORT":        "1025",
+	}
+	got := NeededServiceFamilies(env)
+	want := []string{"mysql", "redis", "mailpit"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	remote := NeededServiceFamilies(map[string]string{
+		"DB_CONNECTION": "pgsql", "DB_HOST": "db.example.com",
+	})
+	if len(remote) != 0 {
+		t.Fatalf("remote database should need no local service, got %v", remote)
+	}
+	if got := NeededServiceFamilies(map[string]string{"DB_CONNECTION": "sqlite"}); len(got) != 0 {
+		t.Fatalf("sqlite should need no service, got %v", got)
+	}
+}
+
+func TestResolveFormula(t *testing.T) {
+	services := []BrewService{
+		{Name: "mysql@8.0"}, {Name: "mysql@8.4"}, {Name: "postgresql@17"},
+		{Name: "postgresql@18", Running: true}, {Name: "valkey"},
+	}
+	cases := []struct {
+		family string
+		cfg    Config
+		want   string
+		ok     bool
+	}{
+		{"mysql", Config{}, "mysql@8.4", true},
+		{"mysql", Config{Formulas: map[string]string{"mysql": "mysql@8.0"}}, "mysql@8.0", true},
+		{"postgresql", Config{}, "postgresql@18", true},
+		{"redis", Config{}, "valkey", true},
+		{"mariadb", Config{}, "", false},
+	}
+	for _, c := range cases {
+		got, ok := ResolveFormula(c.family, c.cfg, services)
+		if got != c.want || ok != c.ok {
+			t.Errorf("ResolveFormula(%q) = %q, %v; want %q, %v", c.family, got, ok, c.want, c.ok)
+		}
+	}
+	unversioned := []BrewService{{Name: "mysql@8.4"}, {Name: "mysql"}}
+	if got, _ := ResolveFormula("mysql", Config{}, unversioned); got != "mysql" {
+		t.Errorf("unversioned formula should win, got %q", got)
+	}
+}
+
+func TestDefaultProcSpecs(t *testing.T) {
+	p := &Project{
+		Env:            map[string]string{"QUEUE_CONNECTION": "sync"},
+		Packages:       map[string]bool{"laravel/pail": true},
+		PackageManager: "pnpm",
+		HasDevScript:   true,
+	}
+	specs := DefaultProcSpecs(p)
+	byName := map[string]ProcSpec{}
+	for _, s := range specs {
+		byName[s.Name] = s
+	}
+	if byName["queue"].Autostart {
+		t.Error("queue should not autostart with the sync driver")
+	}
+	if byName["vite"].Command != "pnpm run dev" || !byName["vite"].Autostart {
+		t.Errorf("unexpected vite spec %+v", byName["vite"])
+	}
+	if _, ok := byName["pail"]; !ok {
+		t.Error("pail should be offered when installed")
+	}
+	if _, ok := byName["horizon"]; ok {
+		t.Error("horizon should not be offered when not installed")
+	}
+
+	p.Packages["laravel/horizon"] = true
+	p.Env["QUEUE_CONNECTION"] = "redis"
+	specs = DefaultProcSpecs(p)
+	if specs[0].Name != "horizon" {
+		t.Errorf("horizon should replace queue:listen, got %q", specs[0].Name)
+	}
+}
+
+func TestApplyConfig(t *testing.T) {
+	specs := []ProcSpec{{"queue", "a", true}, {"pail", "b", false}}
+	cfg := Config{
+		Disable:   []string{"pail"},
+		Processes: []ProcSpec{{"queue", "c", false}, {"ssr", "d", true}},
+	}
+	got := ApplyConfig(specs, cfg)
+	want := []ProcSpec{{"queue", "c", false}, {"ssr", "d", true}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+}
+
+func TestLoadConfigProjectOverridesFormula(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	dir := t.TempDir()
+	data := `{"formulas": {"mysql": "mysql@8.0"}, "services": ["mailpit"]}`
+	if err := os.WriteFile(filepath.Join(dir, ".stoke.json"), []byte(data), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfig(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Formulas["mysql"] != "mysql@8.0" || !slices.Equal(cfg.Services, []string{"mailpit"}) {
+		t.Fatalf("unexpected config %+v", cfg)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".stoke.json"), []byte("{"), 0o644); err == nil {
+		if _, err := LoadConfig(dir); err == nil {
+			t.Fatal("expected an error for invalid JSON")
+		}
+	}
+}
+
+func TestLogBuffer(t *testing.T) {
+	b := NewLogBuffer(4)
+	_, _ = b.Write([]byte("one\ntw"))
+	_, _ = b.Write([]byte("o\nprogress 10%\rprogress 100%\n"))
+	if got := b.String(); got != "one\ntwo\nprogress 100%" {
+		t.Fatalf("got %q", got)
+	}
+	for i := 0; i < 10; i++ {
+		b.Println("x")
+	}
+	if n := len(strings.Split(b.String(), "\n")); n > 5 {
+		t.Fatalf("buffer kept %d lines, limit is 4 (+25%%)", n)
+	}
+}
+
+func TestProcessTableTreeRSS(t *testing.T) {
+	table := ParseProcessTable([]byte("  10 1 100\n  11 10 50\n  12 11 25\n  20 1 999\n"))
+	if got, ok := table.TreeRSS(10); !ok || got != 175 {
+		t.Fatalf("got %d, %v; want 175", got, ok)
+	}
+	if _, ok := table.TreeRSS(42); ok {
+		t.Fatal("missing pid should not be found")
+	}
+}
+
+func TestClaimsIgnoreDeadSessions(t *testing.T) {
+	root := t.TempDir()
+	me := Claims{Root: root, PID: os.Getpid()}
+	if err := me.Add("mysql@8.4"); err != nil {
+		t.Fatal(err)
+	}
+	other := Claims{Root: root, PID: os.Getppid()}
+	_ = other.Add("mysql@8.4")
+	dead := Claims{Root: root, PID: 999999}
+	_ = dead.Add("mysql@8.4")
+
+	others := me.Others("mysql@8.4")
+	if !slices.Equal(others, []int{os.Getppid()}) {
+		t.Fatalf("got %v, want only the parent pid", others)
+	}
+	if fileExists(dead.path("mysql@8.4", 999999)) {
+		t.Fatal("dead session's claim should be removed")
+	}
+	me.Remove("mysql@8.4")
+	if me.Holds("mysql@8.4") {
+		t.Fatal("claim should be removed")
+	}
+}
+
+func TestProcStartStop(t *testing.T) {
+	p := NewProc(ProcSpec{Name: "sleep", Command: "echo hello; sleep 30"}, t.TempDir())
+	if err := p.Start(); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for !strings.Contains(p.Log.String(), "hello") && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if !p.Running() || !strings.Contains(p.Log.String(), "hello") {
+		t.Fatalf("process did not run: %q", p.Log.String())
+	}
+	started := time.Now()
+	p.Stop()
+	if p.Running() {
+		t.Fatal("process still running after Stop")
+	}
+	if time.Since(started) > 3*time.Second {
+		t.Fatal("Stop should not need SIGKILL for sleep")
+	}
+}

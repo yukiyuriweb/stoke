@@ -1,0 +1,573 @@
+package main
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/charmbracelet/bubbles/viewport"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
+)
+
+var (
+	colorGreen  = lipgloss.Color("2")
+	colorYellow = lipgloss.Color("3")
+	colorGray   = lipgloss.Color("8")
+	colorAccent = lipgloss.Color("6")
+
+	styleDim     = lipgloss.NewStyle().Foreground(colorGray)
+	styleTitle   = lipgloss.NewStyle().Bold(true).Foreground(colorAccent)
+	styleHeading = lipgloss.NewStyle().Bold(true).Foreground(colorGray)
+	styleCursor  = lipgloss.NewStyle().Reverse(true)
+	stylePanel   = lipgloss.NewStyle().
+			Border(lipgloss.RoundedBorder()).
+			BorderForeground(colorGray)
+)
+
+const (
+	listWidth       = 32
+	logLinesToShow  = 2000
+	brewRefreshTime = 30 * time.Second
+	memRefreshTime  = 2 * time.Second
+)
+
+// item is one selectable row: a service or a process.
+type item struct {
+	svc  *Service
+	proc *Proc
+	rss  int
+}
+
+func (it *item) name() string {
+	if it.svc != nil {
+		return it.svc.Formula
+	}
+	return it.proc.Spec.Name
+}
+
+func (it *item) log() *LogBuffer {
+	if it.svc != nil {
+		return it.svc.Log
+	}
+	return it.proc.Log
+}
+
+func (it *item) running() bool {
+	if it.svc != nil {
+		return it.svc.Info.Running
+	}
+	return it.proc.Running()
+}
+
+type (
+	tickMsg     struct{}
+	memTickMsg  struct{}
+	brewTickMsg struct{}
+	memMsg      struct{ table ProcessTable }
+	brewMsg     struct {
+		services []BrewService
+		err      error
+	}
+	svcDoneMsg struct {
+		formula, action, output string
+		err                     error
+	}
+	procDoneMsg struct{ name string }
+)
+
+type model struct {
+	project   *Project
+	cfg       Config
+	claims    Claims
+	autostart bool
+
+	services []*item
+	procs    []*item
+	cursor   int
+
+	brewLoaded     bool
+	pendingProcs   bool
+	confirmStop    string
+	status         string
+	viewport       viewport.Model
+	width, height  int
+	stopTails      chan struct{}
+	lastRenderedIx int
+}
+
+func newModel(p *Project, cfg Config, specs []ProcSpec, autostart bool) *model {
+	m := &model{
+		project:        p,
+		cfg:            cfg,
+		claims:         DefaultClaims(),
+		autostart:      autostart,
+		stopTails:      make(chan struct{}),
+		lastRenderedIx: -1,
+	}
+	for _, spec := range specs {
+		m.procs = append(m.procs, &item{proc: NewProc(spec, p.Dir)})
+	}
+	return m
+}
+
+func (m *model) items() []*item {
+	return append(slices.Clone(m.services), m.procs...)
+}
+
+func (m *model) selected() *item {
+	items := m.items()
+	if len(items) == 0 {
+		return nil
+	}
+	m.cursor = min(max(m.cursor, 0), len(items)-1)
+	return items[m.cursor]
+}
+
+func (m *model) Init() tea.Cmd {
+	return tea.Batch(loadBrew, readMem, tick())
+}
+
+func tick() tea.Cmd {
+	return tea.Tick(150*time.Millisecond, func(time.Time) tea.Msg { return tickMsg{} })
+}
+
+func loadBrew() tea.Msg {
+	services, err := ListBrewServices()
+	return brewMsg{services, err}
+}
+
+func readMem() tea.Msg {
+	table, _ := ReadProcessTable()
+	return memMsg{table}
+}
+
+func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width, m.height = msg.Width, msg.Height
+		m.viewport.Width = max(10, m.width-listWidth-4)
+		m.viewport.Height = max(3, m.height-4)
+		m.refreshLog(true)
+		return m, nil
+	case tickMsg:
+		if dirty.Swap(false) {
+			m.refreshLog(false)
+		}
+		return m, tick()
+	case memTickMsg:
+		return m, readMem
+	case brewTickMsg:
+		return m, loadBrew
+	case memMsg:
+		m.applyMem(msg.table)
+		return m, tea.Tick(memRefreshTime, func(time.Time) tea.Msg { return memTickMsg{} })
+	case brewMsg:
+		return m, m.applyBrew(msg)
+	case svcDoneMsg:
+		return m, m.applySvcDone(msg)
+	case procDoneMsg:
+		m.status = ""
+		dirty.Store(true)
+		return m, nil
+	case tea.KeyMsg:
+		return m, m.handleKey(msg)
+	}
+	return m, nil
+}
+
+func (m *model) handleKey(msg tea.KeyMsg) tea.Cmd {
+	key := msg.String()
+	if key != " " {
+		m.confirmStop = ""
+	}
+	switch key {
+	case "q", "ctrl+c":
+		return tea.Quit
+	case "up", "k":
+		m.cursor--
+		m.selected()
+		m.refreshLog(true)
+	case "down", "j":
+		m.cursor++
+		m.selected()
+		m.refreshLog(true)
+	case " ", "enter":
+		return m.toggle()
+	case "r":
+		if it := m.selected(); it != nil && it.proc != nil {
+			proc := it.proc
+			m.status = "restarting " + proc.Spec.Name + "…"
+			return func() tea.Msg {
+				_ = proc.Restart()
+				return procDoneMsg{proc.Spec.Name}
+			}
+		}
+	case "a":
+		return m.startDefaults()
+	case "x":
+		m.status = "stopping processes…"
+		return m.stopAllProcs()
+	case "c":
+		if it := m.selected(); it != nil {
+			it.log().Clear()
+		}
+	case "pgup", "b":
+		m.viewport.HalfPageUp()
+	case "pgdown", "f":
+		m.viewport.HalfPageDown()
+	case "home", "g":
+		m.viewport.GotoTop()
+	case "end", "G":
+		m.viewport.GotoBottom()
+	}
+	return nil
+}
+
+func (m *model) toggle() tea.Cmd {
+	it := m.selected()
+	if it == nil {
+		return nil
+	}
+	if it.proc != nil {
+		proc := it.proc
+		if proc.Running() {
+			m.status = "stopping " + proc.Spec.Name + "…"
+			return func() tea.Msg {
+				proc.Stop()
+				return procDoneMsg{proc.Spec.Name}
+			}
+		}
+		_ = proc.Start()
+		return nil
+	}
+	svc := it.svc
+	if svc.Busy != "" {
+		return nil
+	}
+	if !svc.Info.Running {
+		return m.startService(svc)
+	}
+	if others := m.claims.Others(svc.Formula); len(others) > 0 &&
+		m.confirmStop != svc.Formula {
+		m.confirmStop = svc.Formula
+		m.status = fmt.Sprintf(
+			"%s is used by another stoke (pid %d). Press space again to stop it.",
+			svc.Formula, others[0])
+		return nil
+	}
+	m.confirmStop = ""
+	return m.stopService(svc)
+}
+
+func (m *model) startService(svc *Service) tea.Cmd {
+	svc.Busy = "starting"
+	_ = m.claims.Add(svc.Formula)
+	formula := svc.Formula
+	return func() tea.Msg {
+		out, err := StartBrewService(formula)
+		return svcDoneMsg{formula, "start", out, err}
+	}
+}
+
+func (m *model) stopService(svc *Service) tea.Cmd {
+	svc.Busy = "stopping"
+	m.claims.Remove(svc.Formula)
+	formula := svc.Formula
+	return func() tea.Msg {
+		out, err := StopBrewService(formula)
+		return svcDoneMsg{formula, "stop", out, err}
+	}
+}
+
+// startDefaults starts the needed services, then the autostart processes
+// once those services have been started.
+func (m *model) startDefaults() tea.Cmd {
+	var cmds []tea.Cmd
+	for _, it := range m.services {
+		svc := it.svc
+		if svc.Needed && !svc.Info.Running && svc.Busy == "" {
+			cmds = append(cmds, m.startService(svc))
+		}
+	}
+	m.pendingProcs = true
+	if len(cmds) == 0 {
+		m.startPendingProcs()
+	} else {
+		m.status = "starting services…"
+	}
+	return tea.Batch(cmds...)
+}
+
+func (m *model) startPendingProcs() {
+	if !m.pendingProcs {
+		return
+	}
+	for _, it := range m.services {
+		if it.svc.Busy == "starting" {
+			return
+		}
+	}
+	m.pendingProcs = false
+	m.status = ""
+	for _, it := range m.procs {
+		if it.proc.Spec.Autostart {
+			_ = it.proc.Start()
+		}
+	}
+}
+
+func (m *model) stopAllProcs() tea.Cmd {
+	var procs []*Proc
+	for _, it := range m.procs {
+		procs = append(procs, it.proc)
+	}
+	return func() tea.Msg {
+		StopAll(procs)
+		return procDoneMsg{}
+	}
+}
+
+// StopAll stops every process in parallel.
+func StopAll(procs []*Proc) {
+	done := make(chan struct{})
+	for _, p := range procs {
+		go func() {
+			p.Stop()
+			done <- struct{}{}
+		}()
+	}
+	for range procs {
+		<-done
+	}
+}
+
+func (m *model) applyBrew(msg brewMsg) tea.Cmd {
+	next := tea.Tick(brewRefreshTime, func(time.Time) tea.Msg { return brewTickMsg{} })
+	if msg.err != nil {
+		m.status = msg.err.Error()
+		return next
+	}
+	if !m.brewLoaded {
+		m.addServices(msg.services)
+	}
+	for _, it := range m.services {
+		for _, info := range msg.services {
+			if info.Name == it.svc.Formula {
+				it.svc.Info = info
+				it.svc.TailLog(m.stopTails)
+			}
+		}
+	}
+	// Show services started elsewhere, so they can be stopped from here.
+	for _, info := range msg.services {
+		if info.Running && m.findService(info.Name) == nil {
+			it := &item{svc: NewService(info.Name, false)}
+			it.svc.Info = info
+			it.svc.TailLog(m.stopTails)
+			m.services = append(m.services, it)
+		}
+	}
+	dirty.Store(true)
+	if !m.brewLoaded {
+		m.brewLoaded = true
+		m.refreshLog(true)
+		if m.autostart {
+			return tea.Batch(next, m.startDefaults())
+		}
+	}
+	return next
+}
+
+// addServices adds the services the project needs, needed ones first.
+func (m *model) addServices(infos []BrewService) {
+	var formulas []string
+	for _, family := range NeededServiceFamilies(m.project.Env) {
+		formula, ok := ResolveFormula(family, m.cfg, infos)
+		if !ok {
+			m.status = "no Homebrew service found for " + family
+			continue
+		}
+		formulas = append(formulas, formula)
+	}
+	formulas = append(formulas, m.cfg.Services...)
+	for _, formula := range formulas {
+		if m.findService(formula) != nil {
+			continue
+		}
+		m.services = append(m.services, &item{svc: NewService(formula, true)})
+		// Join a service another stoke session started, so it is not
+		// stopped while this session still needs it.
+		if len(m.claims.Others(formula)) > 0 {
+			_ = m.claims.Add(formula)
+		}
+	}
+}
+
+func (m *model) findService(formula string) *item {
+	for _, it := range m.services {
+		if it.svc.Formula == formula {
+			return it
+		}
+	}
+	return nil
+}
+
+func (m *model) applySvcDone(msg svcDoneMsg) tea.Cmd {
+	it := m.findService(msg.formula)
+	if it == nil {
+		return nil
+	}
+	it.svc.Busy = ""
+	verb := map[string]string{"start": "run", "stop": "stop"}[msg.action]
+	it.svc.Log.Println(styleDim.Render("$ brew services " + verb + " " + msg.formula))
+	if strings.TrimSpace(msg.output) != "" {
+		it.svc.Log.Println(strings.TrimSpace(msg.output))
+	}
+	if msg.err != nil {
+		m.status = msg.formula + ": " + msg.err.Error()
+		if msg.action == "start" {
+			m.claims.Remove(msg.formula)
+		}
+	}
+	it.svc.Info.Running = msg.action == "start" && msg.err == nil
+	m.startPendingProcs()
+	return loadBrew
+}
+
+func (m *model) applyMem(table ProcessTable) {
+	for _, it := range m.items() {
+		pid := 0
+		if it.svc != nil {
+			pid = it.svc.Info.PID
+		} else {
+			pid = it.proc.PID()
+		}
+		rss, ok := table.TreeRSS(pid)
+		if !ok {
+			rss = 0
+		}
+		it.rss = rss
+	}
+}
+
+// refreshLog shows the selected item's log, following the end unless the
+// user scrolled up. force also applies when the selection changed.
+func (m *model) refreshLog(force bool) {
+	it := m.selected()
+	if it == nil || m.viewport.Width == 0 {
+		return
+	}
+	following := m.viewport.AtBottom() || force || m.lastRenderedIx != m.cursor
+	m.lastRenderedIx = m.cursor
+	text := it.log().String()
+	if text == "" {
+		text = styleDim.Render(emptyLogHint(it))
+	}
+	lines := strings.Split(text, "\n")
+	if len(lines) > logLinesToShow {
+		lines = lines[len(lines)-logLinesToShow:]
+	}
+	for i, line := range lines {
+		lines[i] = ansi.Hardwrap(line, m.viewport.Width, true)
+	}
+	m.viewport.SetContent(strings.Join(lines, "\n"))
+	if following {
+		m.viewport.GotoBottom()
+	}
+}
+
+func emptyLogHint(it *item) string {
+	if it.proc != nil {
+		return "$ " + it.proc.Spec.Command + "\n\nPress space to start."
+	}
+	return "Homebrew has no log file for " + it.svc.Formula +
+		".\nOutput of brew services commands appears here."
+}
+
+func (m *model) View() string {
+	if m.width == 0 {
+		return ""
+	}
+	header := m.headerView()
+	list := stylePanel.Width(listWidth).Height(m.viewport.Height).Render(m.listView())
+	logPanel := stylePanel.Width(m.viewport.Width).Height(m.viewport.Height).
+		Render(m.viewport.View())
+	body := lipgloss.JoinHorizontal(lipgloss.Top, list, logPanel)
+	return lipgloss.JoinVertical(lipgloss.Left, header, body, m.footerView())
+}
+
+func (m *model) headerView() string {
+	total := 0
+	for _, it := range m.items() {
+		total += it.rss
+	}
+	left := styleTitle.Render("stoke") + " " + m.project.Name + " " +
+		styleDim.Render(m.project.Dir)
+	right := "total " + FormatKiB(total)
+	gap := max(1, m.width-lipgloss.Width(left)-lipgloss.Width(right))
+	return left + strings.Repeat(" ", gap) + right
+}
+
+func (m *model) listView() string {
+	var b strings.Builder
+	index := 0
+	b.WriteString(styleHeading.Render("SERVICES") + "\n")
+	if !m.brewLoaded {
+		b.WriteString(styleDim.Render("  loading…") + "\n")
+	} else if len(m.services) == 0 {
+		b.WriteString(styleDim.Render("  none") + "\n")
+	}
+	for _, it := range m.services {
+		b.WriteString(m.rowView(it, index) + "\n")
+		index++
+	}
+	b.WriteString("\n" + styleHeading.Render("PROCESSES") + "\n")
+	for _, it := range m.procs {
+		b.WriteString(m.rowView(it, index) + "\n")
+		index++
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+func (m *model) rowView(it *item, index int) string {
+	dot := lipgloss.NewStyle().Foreground(colorGray).Render("○")
+	if it.running() {
+		dot = lipgloss.NewStyle().Foreground(colorGreen).Render("●")
+	}
+	if it.svc != nil && it.svc.Busy != "" {
+		dot = lipgloss.NewStyle().Foreground(colorYellow).Render("◐")
+	}
+	name := it.name()
+	if it.svc != nil && !it.svc.Needed {
+		name = styleDim.Render(name)
+	}
+	right := ""
+	if it.rss > 0 {
+		right = FormatKiB(it.rss)
+	} else if it.svc != nil && it.svc.Busy != "" {
+		right = it.svc.Busy + "…"
+	}
+	marker := " "
+	if index == m.cursor {
+		marker = "▸"
+	}
+	left := marker + dot + " " + ansi.Truncate(name, listWidth-13, "…")
+	gap := max(1, listWidth-lipgloss.Width(left)-lipgloss.Width(right))
+	row := left + strings.Repeat(" ", gap) + right
+	if index == m.cursor {
+		return styleCursor.Render(ansi.Strip(row))
+	}
+	return row
+}
+
+func (m *model) footerView() string {
+	if m.status != "" {
+		return lipgloss.NewStyle().Foreground(colorYellow).Render(m.status)
+	}
+	return styleDim.Render(
+		"↑↓ select  space start/stop  r restart  a start all  x stop processes" +
+			"  c clear  pgup/pgdn scroll  q quit")
+}
