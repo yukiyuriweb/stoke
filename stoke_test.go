@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"os"
 	"path/filepath"
@@ -489,5 +490,75 @@ func TestListFitsTheHeightAndShowsTheCursor(t *testing.T) {
 	}
 	if !strings.Contains(ansi.Strip(strings.Join(lines, "\n")), "proc4") {
 		t.Fatal("the selected row should be visible")
+	}
+}
+
+func TestProcessIgnoresKeysWhileStopping(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	spec := ProcSpec{Name: "sleep", Command: "sleep 30"}
+	m := newModel(&Project{Dir: t.TempDir(), Env: map[string]string{}}, Config{}, []ProcSpec{spec}, false)
+	m.brewLoaded = true
+	proc := m.procs[0].proc
+	if err := proc.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer proc.Stop()
+	m.cursor = 0
+	stop := m.toggle()
+	if stop == nil {
+		t.Fatal("space on a running process should stop it")
+	}
+	if m.toggle() != nil {
+		t.Error("space while stopping should be ignored")
+	}
+	if m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")}) != nil {
+		t.Error("r while stopping should be ignored")
+	}
+	m.Update(stop())
+	if m.procs[0].busy {
+		t.Error("the process should accept keys again once stopped")
+	}
+}
+
+func TestFailedServiceStartHoldsBackProcesses(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	spec := ProcSpec{Name: "queue", Command: "sleep 30", Autostart: true}
+	env := map[string]string{"DB_CONNECTION": "mysql"}
+	m := newModel(&Project{Dir: t.TempDir(), Env: env}, Config{}, []ProcSpec{spec}, false)
+	m.applyBrew(brewMsg{services: []BrewService{{Name: "mysql@8.4"}}})
+	m.services[0].svc.Busy = "starting"
+	m.pendingProcs = true
+	m.applySvcDone(svcDoneMsg{formula: "mysql@8.4", start: true, err: errors.New("boom")})
+	defer m.procs[0].proc.Stop()
+	if m.procs[0].proc.Running() {
+		t.Fatal("processes should not autostart when a needed service failed")
+	}
+	if !strings.Contains(m.status, "boom") {
+		t.Fatalf("the failure should be shown, got %q", m.status)
+	}
+}
+
+func TestHeaderAndFooterFitTheWidth(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	dir := "/Users/someone/" + strings.Repeat("very-long-directory/", 6) + "app"
+	m := newModel(&Project{Name: "app", Dir: dir, Env: map[string]string{}}, Config{}, nil, false)
+	m.width = 60
+	if w := lipgloss.Width(m.headerView()); w > 60 {
+		t.Errorf("header is %d cells wide, terminal is 60", w)
+	}
+	if w := lipgloss.Width(m.footerView()); w > 60 {
+		t.Errorf("footer is %d cells wide, terminal is 60", w)
+	}
+	m.status = strings.Repeat("long error message ", 10)
+	if w := lipgloss.Width(m.footerView()); w > 60 {
+		t.Errorf("status footer is %d cells wide, terminal is 60", w)
+	}
+}
+
+func TestLogBufferPartialLineHasNoLeadingNewline(t *testing.T) {
+	b := NewLogBuffer(10)
+	_, _ = b.Write([]byte("Starting"))
+	if got := b.String(); got != "Starting" {
+		t.Fatalf("got %q", got)
 	}
 }

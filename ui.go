@@ -37,6 +37,7 @@ const (
 // item is one selectable row: a service or a process.
 type item struct {
 	svc  *Service
+	busy bool
 	proc *Proc
 	rss  int
 }
@@ -176,6 +177,11 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.applySvcDone(msg)
 	case procDoneMsg:
 		m.clearNote(msg.note)
+		for _, it := range m.procs {
+			if msg.name == "" || it.proc.Spec.Name == msg.name {
+				it.busy = false
+			}
+		}
 		dirty.Store(true)
 		return m, nil
 	case tea.KeyMsg:
@@ -204,7 +210,8 @@ func (m *model) handleKey(msg tea.KeyMsg) tea.Cmd {
 	case " ", "enter":
 		return m.toggle()
 	case "r":
-		if it := m.selected(); it != nil && it.proc != nil {
+		if it := m.selected(); it != nil && it.proc != nil && !it.busy {
+			it.busy = true
 			proc := it.proc
 			note := m.showNote("restarting " + proc.Spec.Name + "…")
 			return func() tea.Msg {
@@ -240,8 +247,12 @@ func (m *model) toggle() tea.Cmd {
 		return nil
 	}
 	if it.proc != nil {
+		if it.busy {
+			return nil
+		}
 		proc := it.proc
 		if proc.Running() {
+			it.busy = true
 			note := m.showNote("stopping " + proc.Spec.Name + "…")
 			return func() tea.Msg {
 				proc.Stop()
@@ -482,8 +493,12 @@ func (m *model) applySvcDone(msg svcDoneMsg) tea.Cmd {
 	}
 	if msg.err != nil {
 		m.status = msg.formula + ": " + msg.err.Error()
-	}
-	if msg.err == nil {
+		if msg.start && m.pendingProcs {
+			// The processes would only fail without this service.
+			m.pendingProcs = false
+			m.status += " (processes not started; press a to retry)"
+		}
+	} else {
 		it.svc.Info.Running = msg.start
 	}
 	m.startPendingProcs()
@@ -560,8 +575,9 @@ func (m *model) headerView() string {
 	left := styleTitle.Render("stoke") + " " + m.project.Name + " " +
 		styleDim.Render(m.project.Dir)
 	right := "total " + FormatKiB(total)
+	left = ansi.Truncate(left, max(0, m.width-lipgloss.Width(right)-1), "…")
 	gap := max(1, m.width-lipgloss.Width(left)-lipgloss.Width(right))
-	return left + strings.Repeat(" ", gap) + right
+	return ansi.Truncate(left+strings.Repeat(" ", gap)+right, m.width, "…")
 }
 
 func (m *model) listView() string {
@@ -639,10 +655,13 @@ func (m *model) rowView(it *item, index int) string {
 }
 
 func (m *model) footerView() string {
+	text := "↑↓ select  space start/stop  r restart  a start all" +
+		"  x stop processes  c clear  D empty log file  q quit"
+	style := styleDim
 	if m.status != "" {
-		return lipgloss.NewStyle().Foreground(colorYellow).Render(m.status)
+		text = m.status
+		style = lipgloss.NewStyle().Foreground(colorYellow)
 	}
-	return styleDim.Render(
-		"↑↓ select  space start/stop  r restart  a start all  x stop processes" +
-			"  c clear  D empty log file  q quit")
+	// One line only: a wrapped footer would push the header off screen.
+	return style.Render(ansi.Truncate(text, m.width, "…"))
 }

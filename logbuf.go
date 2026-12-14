@@ -72,9 +72,9 @@ func (b *LogBuffer) Clear() {
 func (b *LogBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	text := strings.Join(b.lines, "\n")
+	lines := b.lines
 	if b.partial != "" {
-		text += "\n" + b.partial
+		lines = append(lines[:len(lines):len(lines)], b.partial)
 	}
-	return text
+	return strings.Join(lines, "\n")
 }
